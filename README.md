@@ -92,7 +92,7 @@ Pour un premier essai guidé avec de faux documents fournis, suivre [docs/tutori
 Un texte suit cinq étapes :
 
 1. **Détection.** Deux détecteurs lisent le texte :
-   - Les **règles françaises** (`regex`) reconnaissent les formats fixes (mail, téléphone, NIR, SIRET/SIREN, TVA, IBAN, BIC, plaque, IP, MAC, dates, termes de santé et syndicats) et vérifient les clés de contrôle.
+   - Les **règles françaises** (`regex`) reconnaissent les formats fixes (mail, téléphone, NIR, SIRET/SIREN, TVA, carte bancaire, IBAN, BIC, plaque, IP, MAC, dates, termes de santé et syndicats) et vérifient les clés de contrôle.
    - Le **modèle d'entités local** — par défaut `fastino/gliner2-privacy-filter-PII-multi` (GLiNER2-PII, Apache 2.0, interchangeable avec `urchade/gliner_multi_pii-v1` ou `Jean-Baptiste/camembert-ner` dans `src/celodata/detection/modeles.py`) — reconnaît ce qui n'a pas de format : noms, organisations, adresses, matricules, montants, noms de projets.
 2. **Fusion.** En cas de chevauchement, les règles passent avant le modèle, puis la détection la plus longue et au score le plus élevé. Chaque valeur trouvée est propagée dans tout le texte. Les règles du projet passent avant le reste.
 3. **Aperçu.** L'utilisateur voit les passages surlignés et peut en retirer ou en ajouter. Chaque correction est retenue pour les documents suivants.

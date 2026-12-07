@@ -42,6 +42,17 @@ CLE_SECRET = (
     r"access[_-]?key|clé d'api|cle d'api)"
 )
 
+# Carte bancaire : le préfixe du réseau et la longueur, groupée ou non. La clé de Luhn tranche.
+# Diners (14 chiffres) n'est cherché que groupé : collé, il se confond avec un SIRET, déjà masqué.
+SEP_CARTE = r"[ \u00a0\u202f.-]"
+CARTE_16 = rf"(?:4\d{{3}}|5[0-8]\d{{2}}|2[2-7]\d{{2}}|35\d{{2}}|6\d{{3}})(?:{SEP_CARTE}{{0,3}}\d{{4}}){{3}}"
+CARTE = (
+    rf"(?<!\d)(?:{CARTE_16}"
+    rf"|3[47]\d{{2}}{SEP_CARTE}{{0,3}}\d{{6}}{SEP_CARTE}{{0,3}}\d{{5}}"
+    rf"|3[0689]\d{{2}}{SEP_CARTE}{{1,3}}\d{{6}}{SEP_CARTE}{{1,3}}\d{{4}}"
+    r"|4\d{12})(?!\d)"
+)
+
 REGLES = [
     Regle("mail", "MAIL", r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+", 0.95, ignorer_casse=True),
     Regle(
@@ -56,6 +67,16 @@ REGLES = [
         rf"(?<!\d)[12]{E}?\d{{2}}{E}?(?:0[1-9]|1[0-2]|[2-4]\d){E}?(?:\d{{2}}|2[AB]){E}?\d{{3}}{E}?\d{{3}}(?:{E}?\d{{2}})?(?!\d)",
         0.6,
         controles.nir,
+    ),
+    Regle("carte_bancaire", "CARTE_BANCAIRE", CARTE, 0.5, controles.luhn, chevauchant=True),
+    # À part : sinon le cryptogramme qui suit une carte à 16 chiffres serait pris pour sa fin.
+    Regle(
+        "carte_bancaire_19",
+        "CARTE_BANCAIRE",
+        rf"(?<!\d){CARTE_16}{SEP_CARTE}{{0,3}}\d{{3}}(?!\d)",
+        0.5,
+        controles.luhn,
+        chevauchant=True,
     ),
     Regle("siret", "SIRET", rf"(?<!\d)\d{{3}}{E}?\d{{3}}{E}?\d{{3}}{E}?\d{{5}}(?!\d)", 0.3, controles.luhn),
     Regle("siren", "SIRET", rf"(?<![\d ])\d{{3}}{E}?\d{{3}}{E}?\d{{3}}(?![ ]?\d)", 0.3, controles.luhn),
@@ -182,7 +203,7 @@ class DetecteurRegles:
     def detecter(self, texte: str) -> list[Detection]:
         detections = []
         for regle, motif in self._regles:
-            for m in motif.finditer(texte):
+            for m in motif.finditer(texte, overlapped=regle.chevauchant):
                 if m.end() <= m.start():
                     continue
                 score = regle.score

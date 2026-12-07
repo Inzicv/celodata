@@ -7,14 +7,14 @@ const FAMILLES = {
   ORGANISATION: "lieu", ADRESSE: "lieu", VILLE: "lieu", LIEU: "lieu", PROJET: "lieu",
   SANTE: "sensible", SYNDICAT: "sensible", SECRET: "secret",
 };
-const NUMEROS = ["TELEPHONE","MAIL","NIR","IBAN","BIC","SIRET","TVA","PLAQUE","IP","MAC","MACHINE","URL",
+const NUMEROS = ["TELEPHONE","MAIL","NIR","CARTE_BANCAIRE","IBAN","BIC","SIRET","TVA","PLAQUE","IP","MAC","MACHINE","URL",
   "IDENTIFIANT","MATRICULE","NUM_CLIENT","NUM_CONTRAT","DATE","DATE_NAISSANCE","DATE_LOI","DUREE","MONTANT"];
 const famille = t => FAMILLES[t] || (NUMEROS.includes(t) ? "numero" : "autre");
 const LEGENDE = [["personne", "Personnes"], ["lieu", "Lieux"], ["numero", "Numéros"], ["sensible", "Sensibles"], ["secret", "Secrets"], ["autre", "Autres"]];
 const NOMS = {
   PERSONNE: "Personne", ORGANISATION: "Organisation", ADRESSE: "Adresse", VILLE: "Ville", LIEU: "Lieu",
   TELEPHONE: "Téléphone", MAIL: "Courriel", DATE: "Date", DATE_NAISSANCE: "Date de naissance",
-  NIR: "N° de sécurité sociale", IBAN: "IBAN", BIC: "BIC", SIRET: "SIRET ou SIREN", TVA: "N° de TVA",
+  NIR: "N° de sécurité sociale", CARTE_BANCAIRE: "Carte bancaire", IBAN: "IBAN", BIC: "BIC", SIRET: "SIRET ou SIREN", TVA: "N° de TVA",
   PLAQUE: "Plaque", IP: "Adresse IP", MAC: "Adresse MAC", MACHINE: "Machine", URL: "Lien",
   IDENTIFIANT: "Identifiant", LOGIN: "Identifiant de connexion", MATRICULE: "Matricule",
   NUM_CLIENT: "N° client", NUM_CONTRAT: "N° de contrat", MONTANT: "Montant", PROJET: "Projet",

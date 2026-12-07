@@ -125,6 +125,15 @@ def test_demande_filtree_et_reponse_restauree(banc):
         assert TELEPHONE.encode() not in brut and cles["alice"].encode() not in brut
 
 
+def test_les_nombres_des_appels_d_outils_sont_filtres(banc):
+    client, ia, cles, _ = banc
+    arguments = {"carte": 4111111111111111, "siret": [44306184100013], "limite": 20, "ok": True, "suivi": 1234567}
+    appel = {"id": "a", "type": "function", "function": {"name": "payer", "arguments": json.dumps(arguments)}}
+    demander(client, cles["alice"], {"messages": [{"role": "assistant", "content": None, "tool_calls": [appel]}]})
+    transmis = json.loads(ia.derniere["messages"][0]["tool_calls"][0]["function"]["arguments"])
+    assert transmis == {"carte": "CARTE_BANCAIRE_1", "siret": ["SIRET_1"], "limite": 20, "ok": True, "suivi": 1234567}
+
+
 def test_l_historique_est_refiltre_avec_les_memes_jetons(banc):
     client, ia, cles, _ = banc
     demander(client, cles["alice"], {"messages": [{"role": "user", "content": f"Mon numéro : {TELEPHONE}."}]})

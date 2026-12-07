@@ -20,6 +20,8 @@ from celodata.table import Table
 TEXTES_GARDES = 2000
 # Un jeton coupé entre deux morceaux d'une réponse en flux tient largement dans cette longueur.
 LONGUEUR_RETENUE = 80
+# Un nombre JSON plus court (quantité, limite, page) n'est pas filtré : il ne désigne personne à lui seul.
+CHIFFRES_MIN_NOMBRE = 5
 
 
 class DemandeRefusee(Exception):
@@ -40,7 +42,10 @@ class Session:
 
 
 def _dans_json(texte: str, transformer: Callable[[str], str]) -> str:
-    """Applique `transformer` aux chaînes d'un texte JSON, en gardant un JSON valide."""
+    """Applique `transformer` aux chaînes et aux grands nombres d'un texte JSON, en gardant un JSON valide.
+
+    Un nombre à masquer (carte, SIRET...) devient une chaîne : son jeton. Les autres restent des nombres.
+    """
     try:
         donnees = json.loads(texte)
     except ValueError:
@@ -49,6 +54,9 @@ def _dans_json(texte: str, transformer: Callable[[str], str]) -> str:
     def parcourir(v):
         if isinstance(v, str):
             return transformer(v)
+        if isinstance(v, (int, float)) and sum(c.isdigit() for c in str(v)) >= CHIFFRES_MIN_NOMBRE:
+            filtre = transformer(str(v))
+            return v if filtre == str(v) else filtre
         if isinstance(v, list):
             return [parcourir(x) for x in v]
         if isinstance(v, dict):

@@ -13,3 +13,5 @@ class Regle:
     # Rend True, False ou None (voir controles.py). Une clé juste porte le score à 1.
     validation: Callable[[str], bool | None] | None = None
     ignorer_casse: bool = False
+    # Cherche aussi à l'intérieur d'un passage déjà lu : un nombre collé devant ne cache pas le bon numéro.
+    chevauchant: bool = False

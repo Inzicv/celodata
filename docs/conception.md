@@ -54,7 +54,7 @@ Tous les détecteurs respectent le même contrat (`Detecteur` dans `src/celodata
 
 | Couche | Rôle | Choix |
 |---|---|---|
-| Règles | Formats fixes : NIR, SIRET, IBAN, plaques, téléphones, mails, IP, dates | Presidio comme ossature, règles françaises écrites pour Celodata, avec vérification des clés de contrôle |
+| Règles | Formats fixes : NIR, SIRET, carte bancaire, IBAN, plaques, téléphones, mails, IP, dates | Presidio comme ossature, règles françaises écrites pour Celodata, avec vérification des clés de contrôle |
 | Modèle d'entités | Noms, organisations, adresses, fonctions, montants, projets | GLiNER2-PII au départ (`fastino/gliner2-privacy-filter-PII-multi`) |
 | Listes | Termes toujours ou jamais masqués, données sensibles de l'article 9 | Listes par projet, plus une liste de termes de santé et de syndicat |
 | Modèle de langage local | Combinaisons rares, cas ambigus | En option, plus tard |
