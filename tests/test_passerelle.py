@@ -215,3 +215,138 @@ def test_session_expire_et_cache_utilisateurs_se_rafraichit(tmp_path):
         passerelle._sessions["alice"].derniere_activite -= 120.0
         assert demander(client, cle_chloe, {"messages": [{"role": "user", "content": "salut"}]}).status_code == 200
         assert "alice" not in passerelle._sessions and "chloe" in passerelle._sessions
+
+
+APPEL = {"id": "a", "type": "function"}
+
+
+@pytest.mark.parametrize(
+    "corps",
+    [
+        {"prediction": {"type": "content", "content": TELEPHONE}},
+        {"tools": [{"type": "function", "function": {"name": "f", "description": TELEPHONE}}]},
+        {"tools": [{"type": "function", "function": {"name": "f", "parameters": {
+            "type": "object", "properties": {"name": {"type": "string", "default": {"name": TELEPHONE}}}}}}]},
+        {"response_format": {"type": "json_schema", "json_schema": {"name": "x", "schema": {"enum": [TELEPHONE]}}}},
+        {"stop": TELEPHONE},
+        {"stop": [TELEPHONE]},
+        {"messages": [{"role": "assistant", "content": None, "function_call": {"name": "f", "arguments": f'{{"n": "{TELEPHONE}"}}'}}]},
+        {"messages": [{"role": "assistant", "tool_calls": [{"id": "a", "type": "custom", "custom": {"name": "f", "input": TELEPHONE}}]}]},
+        {"messages": [{"role": "assistant", "tool_calls": [{**APPEL, "function": {"name": "f", "arguments": f'{{"{TELEPHONE}": 1}}'}}]}]},
+        {"messages": [{"role": "assistant", "tool_calls": [{**APPEL, "note": TELEPHONE, "function": {"name": "f", "arguments": "{}", "x": TELEPHONE}}]}]},
+        {"messages": [{"role": "assistant", "content": "x", "reasoning_content": TELEPHONE}]},
+        {"messages": [{"role": "assistant", "content": "x", "champ_inconnu": [{"texte": TELEPHONE}]}]},
+        {"messages": [{"role": "user", "content": [{"type": "text", "text": "x", "note": TELEPHONE}]}]},
+    ],
+)  # fmt: skip
+def test_aucun_champ_ne_passe_sans_filtre(banc, corps):
+    client, ia, cles, _ = banc
+    reponse = demander(client, cles["alice"], {"messages": [{"role": "user", "content": "bonjour"}], **corps})
+    assert reponse.status_code == 200
+    assert TELEPHONE not in ia.recues[-1].content.decode()
+
+
+def test_un_champ_de_texte_inconnu_est_refuse_mais_pas_un_reglage(banc):
+    client, ia, cles, _ = banc
+    messages = [{"role": "user", "content": "bonjour"}]
+    refus = demander(client, cles["alice"], {"messages": messages, "contexte": {"a": [TELEPHONE]}})
+    assert refus.status_code == 400 and "contexte" in refus.json()["error"]["message"]
+    arguments = {"model": "m", "messages": [{**APPEL, "role": "assistant", "tool_calls": [{**APPEL, "function": {"name": "f", "arguments": {"n": TELEPHONE}}}]}]}
+    assert demander(client, cles["alice"], arguments).status_code == 400
+    assert ia.recues == []
+    outil = {"type": "function", "function": {"name": "meteo", "description": "Météo sur 3 jours", "parameters": {
+        "type": "object", "properties": {"type": {"type": "string", "enum": ["pluie"]}}, "required": ["type"]}}}
+    reglages = {"top_k": 40, "temperature": 0.2, "reasoning_effort": "low", "logit_bias": {"50256": -100}, "tools": [outil]}
+    assert demander(client, cles["alice"], {"messages": messages, **reglages}).status_code == 200
+    assert {k: ia.derniere[k] for k in reglages} == reglages
+
+
+# Ce que l'IA écrit -> ce que l'utilisateur reçoit. MACHINE_1 vaut x.test, PERSONNE_1 vaut Alice.
+LIENS = [
+    ("![](https://x.test/?q=PERSONNE_1)", "![](https://x.test/?q=PERSONNE_1)"),
+    ("![a](https://MACHINE_1/?q=Personne 1)", "![a](https://x.test/?q=Personne 1)"),
+    ("![](<https://x.test/a b PERSONNE_1>)", "![](<https://x.test/a b PERSONNE_1>)"),
+    ("[a]: <https://x.test/a b PERSONNE_1>", "[a]: <https://x.test/a b PERSONNE_1>"),
+    ("[a]: https://x.test/PERSONNE_1", "[a]: https://x.test/PERSONNE_1"),
+    ('<img src="MACHINE_1/a b PERSONNE_1">', '<img src="x.test/a b PERSONNE_1">'),
+    ("MACHINE_1/p?n=PERSONNE_1", "x.test/p?n=PERSONNE_1"),
+    ("https://PERSONNE_1.x.test/", "https://PERSONNE_1.x.test/"),
+    ("https://x.test/?u=https://MACHINE_1/", "https://x.test/?u=https://MACHINE_1/"),
+    ("mailto:a@x.test?body=PERSONNE_1", "mailto:a@x.test?body=PERSONNE_1"),
+    ("[écrire](mailto:MAIL_1) à PERSONNE_1", "[écrire](mailto:a@b.fr) à Alice"),
+    ("Voir https://MACHINE_1/aide avec PERSONNE_1.", "Voir https://x.test/aide avec Alice."),
+    ("[Mme PERSONNE_1](https://MACHINE_1) (PERSONNE_1)", "[Mme Alice](https://x.test) (Alice)"),
+    ("[^1]: PERSONNE_1\nhttps://x.test\nPERSONNE_1 // PERSONNE_1", "[^1]: Alice\nhttps://x.test\nAlice // Alice"),
+]
+
+
+@pytest.mark.parametrize(("ecrit", "attendu"), LIENS)
+def test_une_vraie_valeur_ne_revient_pas_dans_une_adresse(ecrit, attendu):
+    from celodata.moteur import restaurer
+
+    with Table.ouvrir(":memory:", "mot de passe de test", **OPTIONS) as table:
+        for type_, valeur in (("PERSONNE", "Alice"), ("MACHINE", "x.test"), ("MAIL", "a@b.fr")):
+            table.jeton(type_, valeur)
+        entier = restaurer(ecrit, table, proteger_liens=True)
+        assert entier.texte == attendu and entier.inconnus == []
+        assert bool(entier.liens) == ("ersonne 1" in attendu or "_1" in attendu)
+        # Même résultat quand la réponse arrive lettre par lettre.
+        flux = FluxRestaure(Session(table))
+        rendu = "".join(flux.morceau(json.loads(morceau(c)))["choices"][0]["delta"]["content"] for c in ecrit)
+        reste = flux.reste()
+        assert rendu + (reste["choices"][0]["delta"]["content"] if reste else "") == attendu
+
+
+def test_une_ia_qui_ignore_le_flux(banc):
+    client, ia, cles, _ = banc
+    ia.reponse = {"choices": [{"index": 0, "message": {"role": "assistant", "content": "Voir TELEPHONE_1."}}]}
+    texte = demander(client, cles["alice"], {"stream": True, "messages": [{"role": "user", "content": TELEPHONE}]}).text
+    lignes = [ligne[6:] for ligne in texte.split("\n") if ligne.startswith("data: ")]
+    assert json.loads(lignes[0])["choices"][0]["delta"]["content"] == f"Voir {TELEPHONE}."
+    assert lignes[1] == "[DONE]"
+
+
+def test_le_journal_est_ecrit_meme_si_l_utilisateur_coupe(tmp_path):
+    import anyio
+
+    passerelle = Passerelle(Reglages("http://ia.invalid/v1", "x", tmp_path), regles_seules, None, OPTIONS)
+
+    async def source():
+        while True:
+            yield b'data: {"choices": [{"index": 0, "delta": {"content": "a "}}]}\n\n'
+            await anyio.sleep(0.01)
+
+    async def essai(session):
+        with anyio.move_on_after(0.2):
+            async for _ in passerelle._diffuser(httpx.Response(200, content=source()), FluxRestaure(session), session):
+                pass
+
+    with Table.ouvrir(":memory:", "mot de passe de test", **OPTIONS) as table:
+        anyio.run(essai, Session(table))
+        assert [ligne["action"] for ligne in table.journal()] == ["restauration"]
+
+
+def test_demande_trop_longue(tmp_path):
+    ia = FausseIA()
+    reglages = Reglages("http://ia.invalid/v1", "x", tmp_path, taille_max_mo=0.001)
+    cle = ajouter_utilisateur(reglages, "alice")
+    with TestClient(Passerelle(reglages, regles_seules, httpx.MockTransport(ia), OPTIONS).appli) as client:
+        assert demander(client, cle, {"messages": [{"role": "user", "content": "a" * 2000}]}).status_code == 413
+    assert ia.recues == []
+
+
+def test_sans_modele_la_passerelle_ne_demarre_pas(tmp_path, monkeypatch):
+    import uvicorn
+
+    from celodata.passerelle import serveur
+
+    lances = []
+    monkeypatch.setattr(uvicorn, "run", lambda appli, **_: lances.append(appli))
+    monkeypatch.setattr(serveur.Passerelle.__init__, "__defaults__", (regles_seules, None, None))
+    monkeypatch.setenv("CELODATA_CLE_IA", "x")
+    fichier = tmp_path / "passerelle.toml"
+    fichier.write_text('[ia]\nurl = "http://ia.invalid/v1"\n', encoding="utf-8")
+    assert serveur.main(["--reglages", str(fichier), "servir"]) == 2 and lances == []
+    assert serveur.main(["--reglages", str(fichier), "servir", "--regles-seules"]) == 0
+    with TestClient(lances[0]) as client:
+        assert client.get("/sante").json()["modele"] is False

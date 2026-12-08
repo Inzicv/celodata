@@ -128,3 +128,32 @@ def test_motif_redos_interrompu_sans_bloquer(table, monkeypatch):
     detecteur = DetecteurCompose("regles", [DetecteurRegles()])
     # Chaîne pathologique : interrompue par le délai sans bloquer ni lever d'exception.
     assert moteur.analyser("a" * 32 + "!", detecteur, table) == []
+
+
+def test_un_jeton_purge_ne_designe_jamais_quelqu_un_d_autre(table):
+    assert table.jeton("PERSONNE", "Alice Martin") == "PERSONNE_1"
+    for _ in range(2):
+        table.purger(jours=-1)
+    assert table.jeton("PERSONNE", "Bruno Petit") == "PERSONNE_2"
+    retour = restaurer("PERSONNE_1 et PERSONNE_2", table)
+    assert retour.texte == "PERSONNE_1 et Bruno Petit"
+    assert retour.inconnus == ["PERSONNE_1"]
+
+
+def test_une_valeur_retiree_ou_ajoutee_est_vue_tout_de_suite(table):
+    from celodata.moteur import analyser
+
+    class Rien:
+        nom = "rien"
+
+        def detecter(self, texte):
+            return []
+
+    def trouves():
+        return [d.type for d in analyser("Rose Petit", Rien(), table)]
+
+    assert trouves() == []
+    table.jeton("PERSONNE", "Rose Petit")
+    assert trouves() == ["PERSONNE"]
+    table.ignorer("Rose Petit")
+    assert trouves() == []

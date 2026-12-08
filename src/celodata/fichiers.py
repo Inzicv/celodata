@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from celodata.detection.base import Detecteur, Detection
-from celodata.documents import DocumentIllisible
+from celodata.documents import DocumentIllisible, verifier_archive
 from celodata.moteur import (
     Remplacement,
     Restauration,
@@ -124,7 +124,17 @@ class Formate:
 
 _W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
 _ESPACE = "{http://www.w3.org/XML/1998/namespace}space"
-_TEXTES = {_W + "t", _W + "delText", _W + "instrText"}
+_A = "{http://schemas.openxmlformats.org/drawingml/2006/main}"
+_C = "{http://schemas.openxmlformats.org/drawingml/2006/chart}"
+_M = "{http://schemas.openxmlformats.org/officeDocument/2006/math}"
+_TEXTES = {_W + "t", _W + "delText", _W + "instrText", _M + "t"}
+# Texte des graphiques et des SmartArt. Ces balises n'acceptent pas l'attribut « space ».
+_TEXTES_DESSIN = {_A + "t", _C + "v"}
+_FINS = {_W + "p", _A + "p", _C + "v"}
+# Texte de remplacement d'une image, filigrane.
+_ATTRIBUTS = ("descr", "title", "alt", "string")
+# Parties d'un Word lues, sans texte de l'utilisateur, ou signalées à part.
+_PARTIES_CONNUES = re.compile(r"word/(?:media|embeddings|fonts|theme)/|.*(?:\.rels|\.xml|/)$")
 _SAUTS = {_W + "tab": "\t", _W + "br": "\n", _W + "cr": "\n", _W + "noBreakHyphen": "-"}
 _PROPRIETES = ("creator", "lastModifiedBy", "title", "subject", "description", "keywords", "category", "Company", "Manager")
 
@@ -151,10 +161,19 @@ class Word(Formate):
         self._arbres: dict[str, object] = {}
 
         parties = sorted(
-            (n for n in noms if re.fullmatch(r"word/[^/]+\.xml", n)), key=lambda n: (n != "word/document.xml", n)
+            (n for n in noms if re.fullmatch(r"word/.+\.xml", n)), key=lambda n: (n != "word/document.xml", n)
         )
         for nom in parties:
             self._lire_partie(nom)
+            # Deux parties ne se touchent pas : deux numéros collés ne seraient pas reconnus.
+            self._separateur("\n")
+        # Données liées aux champs du document : Word les recopie dans le texte à l'ouverture.
+        for nom in noms:
+            if re.fullmatch(r"customXml/item\d+\.xml", nom):
+                for element in self._arbre(nom).iter("*"):
+                    if len(element) == 0 and (element.text or "").strip():
+                        self._emplacement(element.text, lambda s, e=element: setattr(e, "text", s))
+                        self._separateur("\n")
         # Liens externes : une adresse mail ou une URL interne peut s'y trouver.
         for nom in noms:
             if nom.endswith(".rels"):
@@ -170,6 +189,11 @@ class Word(Formate):
             self.avertissements.append("objets incorporés non filtrés")
         if "docProps/custom.xml" in noms:
             self.avertissements.append("propriétés personnalisées non filtrées")
+        if any(n.startswith("word/charts/") for n in noms):
+            self.avertissements.append("chiffres des graphiques non filtrés")
+        autres = [n for n in noms if n.startswith("word/") and not _PARTIES_CONNUES.match(n)]
+        if autres:
+            self.avertissements.append(f"parties non filtrées : {', '.join(autres)}")
 
     def _arbre(self, nom: str):
         if nom not in self._arbres:
@@ -192,11 +216,21 @@ class Word(Formate):
             if evenement == "start":
                 if element.tag in _TEXTES:
                     self._emplacement(element.text or "", ecrire(element))
+                elif element.tag in _TEXTES_DESSIN:
+                    # Un chiffre remplacé par un jeton rendrait le graphique illisible pour Word.
+                    if next(element.iterancestors(_C + "numCache", _C + "numLit"), None) is None:
+                        self._emplacement(element.text or "", lambda s, e=element: setattr(e, "text", s))
                 elif element.tag in _SAUTS and element.getparent().tag == _W + "r":
                     # Hors d'un bout de phrase, « tab » décrit un taquet de tabulation, pas un caractère.
                     self._separateur(_SAUTS[element.tag])
-            elif element.tag == _W + "p":
+            elif element.tag in _FINS:
                 self._separateur("\n")
+        # Après le texte, pour ne pas couper les phrases.
+        for element in self._arbre(nom).iter("*"):
+            for attribut in _ATTRIBUTS:
+                if (element.get(attribut) or "").strip():
+                    self._emplacement(element.get(attribut), lambda s, e=element, a=attribut: e.set(a, s))
+                    self._separateur("\n")
 
     def nettoyer_proprietes(self) -> None:
         for nom in ("docProps/core.xml", "docProps/app.xml"):
@@ -204,6 +238,29 @@ class Word(Formate):
                 for element in self._arbre(nom).iter():
                     if isinstance(element.tag, str) and element.tag.rsplit("}", 1)[-1] in _PROPRIETES:
                         element.text = ""
+                # Titres du document, recopiés par Word dans ses propriétés.
+                for titres in self._arbre(nom).iter("{*}TitlesOfParts"):
+                    for titre in titres.iter("{*}lpstr"):
+                        titre.text = ""
+        self._effacer_auteurs()
+        # La miniature est une image de la première page.
+        self._entrees = [(i, d) for i, d in self._entrees if not i.filename.startswith("docProps/thumbnail")]
+        if "_rels/.rels" in self._arbres:
+            for lien in list(self._arbres["_rels/.rels"].iter("{*}Relationship")):
+                if (lien.get("Target") or "").lstrip("/").startswith("docProps/thumbnail"):
+                    lien.getparent().remove(lien)
+
+    def _effacer_auteurs(self) -> None:
+        """Remplace les auteurs des commentaires et des modifications suivies par « Auteur 1 », « Auteur 2 »..."""
+        auteurs: dict[str, str] = {}
+        for nom in [n for n in self._arbres if n.startswith("word/") and n.endswith(".xml")]:
+            for element in self._arbres[nom].iter("*"):
+                for cle, valeur in element.attrib.items():
+                    local = cle.rsplit("}", 1)[-1]
+                    if local in ("author", "userId"):
+                        element.set(cle, auteurs.setdefault(valeur, f"Auteur {len(auteurs) + 1}"))
+                    elif local == "initials":
+                        element.set(cle, "A")
 
     def enregistrer(self) -> bytes:
         sortie = io.BytesIO()
@@ -316,6 +373,8 @@ def texte_en_word(texte: str) -> bytes:
 
 def ouvrir(nom: str, contenu: bytes) -> Formate:
     extension = Path(nom).suffix.lower()
+    if extension in FORMATS:
+        verifier_archive(contenu)
     if extension == ".docx":
         return Word(contenu)
     if extension == ".xlsx":

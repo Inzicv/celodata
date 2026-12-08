@@ -161,7 +161,7 @@ def test_le_journal_ne_garde_aucune_vraie_valeur(tmp_path):
     assert filtrage["par_source"] == {"regles": 3, "manuel": 1}
     assert restauration == {
         "date": restauration["date"], "fichier": "", "action": "restauration",
-        "inconnus": 1, "approximatifs": 1, "version": filtrage["version"],
+        "inconnus": 1, "approximatifs": 1, "liens": 0, "version": filtrage["version"],
     }
     brut = chemin.read_bytes()
     for valeur in ["Lefèvre", "Lef\\u00e8vre", "04 72 99 88 77", "courrier_"]:

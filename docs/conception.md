@@ -196,7 +196,7 @@ Limites connues :
 - une demande à la fois passe dans le détecteur : compter une à deux secondes par page nouvelle ;
 - pas de HTTPS : pour l'ouvrir à d'autres postes, il faut la placer derrière un serveur qui le fait ;
 - pas de changement de clé pour un utilisateur, pas de quotas ni de suivi des coûts, pas de règles du projet réglables à distance ;
-- les définitions d'outils (`tools`) écrites par un développeur sont transmises telles quelles ;
+- les définitions d'outils (`tools`) sont filtrées par les règles et les valeurs déjà connues, sans le modèle d'entités ;
 - aucun essai avec une vraie IA ni avec un vrai outil de discussion (Open WebUI, LibreChat).
 
 ### Résultat de l'étape 6 (14 novembre 2026)

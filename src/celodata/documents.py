@@ -5,6 +5,7 @@ La mise en forme n'est pas conservée, seul le texte est rendu.
 """
 
 import io
+import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -12,8 +13,25 @@ EXTENSIONS_TEXTE = {".txt", ".md", ".csv", ".log", ".json"}
 EXTENSIONS = EXTENSIONS_TEXTE | {".docx", ".xlsx", ".pdf"}
 
 
+# Au-delà, un fichier Word ou Excel est refusé : il remplirait la mémoire du poste une fois décompressé.
+TAILLE_MAX = 300_000_000
+# Un vrai document se compresse rarement plus de 100 fois. Vérifié seulement au-dessus de 20 Mo.
+TAUX_MAX, TAILLE_SANS_TAUX = 100, 20_000_000
+
+
 class DocumentIllisible(Exception):
     pass
+
+
+def verifier_archive(contenu: bytes) -> None:
+    """Refuse, sans la décompresser, une archive démesurée (« bombe » de décompression)."""
+    try:
+        with zipfile.ZipFile(io.BytesIO(contenu)) as archive:
+            taille = sum(info.file_size for info in archive.infolist())
+    except (zipfile.BadZipFile, OSError, ValueError):
+        raise DocumentIllisible("Fichier Word ou Excel illisible.") from None
+    if taille > TAILLE_MAX or (taille > TAILLE_SANS_TAUX and taille > TAUX_MAX * len(contenu)):
+        raise DocumentIllisible(f"Fichier refusé : il prendrait {taille // 1_000_000} Mo une fois décompressé.")
 
 
 @dataclass
@@ -70,6 +88,7 @@ def _docx(contenu: bytes) -> str:
     from docx import Document
     from docx.table import Table
 
+    verifier_archive(contenu)
     try:
         document = Document(io.BytesIO(contenu))
     except Exception as e:

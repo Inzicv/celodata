@@ -149,7 +149,7 @@ def test_excel_filtre_puis_restaure(table):
     feuille = classeur.worksheets[0]
     assert feuille.title == "PERSONNE_1"
     # La date est une vraie date dans Excel : elle est lue comme un texte pour être détectée.
-    assert [c.value for c in feuille[2]] == ["PERSONNE_1", "TELEPHONE_1", "DATE_1", 2150.5, "=D2*12"]
+    assert [c.value for c in feuille[2]] == ["PERSONNE_1", "TELEPHONE_1", "DATE_NAISSANCE_1", 2150.5, "=D2*12"]
     assert feuille["A2"].comment.text == "Joindre au TELEPHONE_1" and feuille["A2"].comment.author == "Celodata"
     assert feuille["B2"].hyperlink.target == "mailto:MAIL_1"
     assert feuille["D2"].font.bold is True
@@ -211,3 +211,45 @@ def test_appli_enregistre_le_fichier_filtre_et_le_restaure(tmp_path):
     assert a.enregistrer_filtre("PERSONNE_1 rappelle.", [], [], fichier="n.txt")["ok"]
     assert (tmp_path / "n_restauré.txt").read_text(encoding="utf-8") == "PERSONNE_1 rappelle."
     assert a.restaurer_fichier()["ok"] and (tmp_path / "n_restauré.txt").read_text(encoding="utf-8") == "Lefèvre rappelle."
+
+
+def test_word_aucune_partie_ne_garde_de_valeur(table):
+    """Graphiques, SmartArt, glossaire, données liées, auteurs, texte de remplacement et miniature."""
+    document = Document()
+    document.add_paragraph("Bonjour")
+    sortie = io.BytesIO()
+    document.save(sortie)
+    w = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+    a = "http://schemas.openxmlformats.org/drawingml/2006/main"
+    c = "http://schemas.openxmlformats.org/drawingml/2006/chart"
+    parties = {
+        "word/charts/chart1.xml": f'<c:c xmlns:c="{c}" xmlns:a="{a}"><a:p><a:t>{TELEPHONE}</a:t></a:p><c:strCache><c:pt><c:v>'
+        f"Lefèvre</c:v></c:pt></c:strCache><c:numCache><c:pt><c:v>2150</c:v></c:pt></c:numCache></c:c>",
+        "word/diagrams/data1.xml": f'<d xmlns:a="{a}"><a:p><a:t>Lefèvre</a:t></a:p></d>',
+        "word/glossary/document.xml": f'<w:d xmlns:w="{w}"><w:p><w:r><w:t>{MAIL}</w:t></w:r></w:p></w:d>',
+        "word/comments.xml": f'<w:c xmlns:w="{w}"><w:comment w:author="Claire Lefèvre" w:initials="CL"/><i descr="Photo de Lefèvre"/></w:c>',
+        "customXml/item9.xml": "<client><nom>Lefèvre</nom></client>",
+        "word/afchunk.htm": "<p>bonjour</p>",
+    }
+    with zipfile.ZipFile(sortie, "a") as archive:
+        for nom, contenu in parties.items():
+            archive.writestr(nom, contenu)
+    filtre = filtrer_fichier("c.docx", sortie.getvalue(), regles_seules()[0], table)
+    aucune_valeur(filtre.contenu)
+    assert "chiffres des graphiques non filtrés" in filtre.avertissements
+    assert "parties non filtrées : word/afchunk.htm" in filtre.avertissements
+    with zipfile.ZipFile(io.BytesIO(filtre.contenu)) as archive:
+        assert b">2150<" in archive.read("word/charts/chart1.xml")
+        assert b'author="Auteur 1"' in archive.read("word/comments.xml")
+        assert not [n for n in archive.namelist() if "thumbnail" in n]
+        assert b"thumbnail" not in archive.read("_rels/.rels")
+    assert Document(io.BytesIO(filtre.contenu)).paragraphs[0].text == "Bonjour"
+
+
+def test_archive_demesuree_refusee():
+    sortie = io.BytesIO(word())
+    with zipfile.ZipFile(sortie, "a", zipfile.ZIP_DEFLATED) as archive:
+        archive.writestr("word/media/a.bin", bytes(30_000_000))
+    for lecture in (ouvrir, lire):
+        with pytest.raises(DocumentIllisible, match="décompressé"):
+            lecture("c.docx", sortie.getvalue())

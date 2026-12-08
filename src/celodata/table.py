@@ -39,6 +39,8 @@ CREATE TABLE IF NOT EXISTS valeurs (
     cree_le TEXT NOT NULL,
     PRIMARY KEY (type, numero)
 );
+-- Dernier numéro donné avant une purge : un jeton purgé ne désigne jamais une autre valeur.
+CREATE TABLE IF NOT EXISTS compteurs (type TEXT PRIMARY KEY, dernier INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS ignorees (empreinte BLOB PRIMARY KEY);
 CREATE TABLE IF NOT EXISTS regles (id INTEGER PRIMARY KEY, nonce BLOB NOT NULL, chiffre BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS journal (
@@ -92,6 +94,8 @@ class Table:
         self._aes = AESGCM(cle_chiffrement)
         self._cle_empreinte = cle_empreinte
         self._secret_poste = secret_poste
+        # Recherche des valeurs connues, préparée par le moteur : (état de la table, motif, types).
+        self.recherche: tuple | None = None
 
     @classmethod
     def ouvrir(
@@ -254,7 +258,9 @@ class Table:
             return f"{connu[0]}_{connu[1]}"
         with self._db:
             (numero,) = self._db.execute(
-                "SELECT COALESCE(MAX(numero), 0) + 1 FROM valeurs WHERE type = ?", (type_,)
+                "SELECT MAX(COALESCE((SELECT MAX(numero) FROM valeurs WHERE type = :t), 0),"
+                " COALESCE((SELECT dernier FROM compteurs WHERE type = :t), 0)) + 1",
+                {"t": type_},
             ).fetchone()
             jeton = f"{type_}_{numero}"
             nonce = os.urandom(12)
@@ -363,7 +369,12 @@ class Table:
         ]
 
     def types(self) -> list[str]:
-        return [t for (t,) in self._db.execute("SELECT DISTINCT type FROM valeurs")]
+        """Les types de jetons déjà donnés, y compris ceux dont toutes les valeurs ont été purgées."""
+        return [t for (t,) in self._db.execute("SELECT type FROM valeurs UNION SELECT type FROM compteurs")]
+
+    def etat(self) -> tuple[int, int]:
+        """Change dès que la table est modifiée, par cette connexion ou par une autre."""
+        return self._db.total_changes, self._db.execute("PRAGMA data_version").fetchone()[0]
 
     def __len__(self) -> int:
         return self._db.execute("SELECT COUNT(*) FROM valeurs").fetchone()[0]
@@ -372,6 +383,10 @@ class Table:
         """Supprime les correspondances plus vieilles que `jours`. Leurs jetons deviennent définitifs."""
         limite = (datetime.now(UTC) - timedelta(days=jours)).isoformat()
         with self._db:
+            self._db.execute(
+                "INSERT INTO compteurs SELECT type, MAX(numero) FROM valeurs WHERE true GROUP BY type"
+                " ON CONFLICT (type) DO UPDATE SET dernier = MAX(dernier, excluded.dernier)"
+            )
             supprimees = self._db.execute("DELETE FROM valeurs WHERE cree_le < ?", (limite,)).rowcount
         self._db.execute("VACUUM")
         return supprimees
