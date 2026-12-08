@@ -212,6 +212,8 @@ class Api:
             return {"ok": False, "erreur": "Durée invalide."}
         if nb_jours < 0:
             return {"ok": False, "erreur": "La durée doit être positive ou nulle."}
+        if self._hello and self._hello("Purger la table de Celodata") is False:
+            return {"ok": False, "erreur": "Windows Hello n'a pas confirmé votre identité. Rien n'a été supprimé."}
         with self._verrou:
             # 0 jour : tout purger (y compris ce qui vient d'être ajouté).
             supprimees = self._table.purger(-1 if nb_jours == 0 else nb_jours)

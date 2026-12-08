@@ -11,6 +11,8 @@ import os
 import sys
 from pathlib import Path
 
+from celodata.ecriture import ecrire
+
 _SANS_FENETRE = 0x1
 _USAGE = b"celodata"
 
@@ -77,5 +79,5 @@ def lire(chemin_table: Path | str) -> bytes | None:
 
 def creer(chemin_table: Path | str) -> bytes:
     secret = os.urandom(32)
-    fichier(chemin_table).write_bytes(proteger(secret))
+    ecrire(fichier(chemin_table), proteger(secret))
     return secret

@@ -26,6 +26,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
+import anyio
 import httpx
 from starlette.applications import Starlette
 from starlette.concurrency import run_in_threadpool
@@ -36,12 +37,22 @@ from starlette.routing import Route
 from celodata import __version__, journal
 from celodata.detection.base import Detecteur
 from celodata.detection.modeles import detecteur_par_defaut
-from celodata.passerelle.relais import DemandeRefusee, FluxRestaure, Session, filtrer_demande, restaurer_reponse
+from celodata.ecriture import ecrire
+from celodata.passerelle.relais import (
+    DemandeRefusee,
+    FluxRestaure,
+    Session,
+    filtrer_demande,
+    reponse_en_morceau,
+    restaurer_reponse,
+)
 from celodata.table import MotDePasseIncorrect, Table
 
 NOM_VALIDE = re.compile(r"[a-z0-9][a-z0-9_.-]{0,63}")
 # Durée d'inactivité (en secondes) avant fermeture automatique d'une table utilisateur en mémoire.
 TTL_SESSION_DEFAUT = 1800.0
+# Taille maximale d'une demande, en Mo.
+TAILLE_MAX_DEFAUT = 10.0
 
 
 @dataclass
@@ -52,6 +63,7 @@ class Reglages:
     hote: str = "127.0.0.1"
     port: int = 8787
     ttl_session: float = TTL_SESSION_DEFAUT
+    taille_max_mo: float = TAILLE_MAX_DEFAUT
 
     @property
     def fichier_utilisateurs(self) -> Path:
@@ -70,6 +82,7 @@ def lire_reglages(chemin: Path) -> Reglages:
         hote=passerelle.get("hote", "127.0.0.1"),
         port=int(passerelle.get("port", 8787)),
         ttl_session=float(passerelle.get("ttl_session", TTL_SESSION_DEFAUT)),
+        taille_max_mo=float(passerelle.get("taille_max_mo", TAILLE_MAX_DEFAUT)),
     )
 
 
@@ -98,7 +111,7 @@ def ajouter_utilisateur(reglages: Reglages, nom: str) -> str:
     cle = "celo-" + secrets.token_urlsafe(32)
     utilisateurs[nom] = _empreinte(cle)
     reglages.dossier.mkdir(parents=True, exist_ok=True)
-    reglages.fichier_utilisateurs.write_text(json.dumps(utilisateurs, indent=2), encoding="utf-8")
+    ecrire(reglages.fichier_utilisateurs, json.dumps(utilisateurs, indent=2).encode("utf-8"))
     return cle
 
 
@@ -184,9 +197,11 @@ class Passerelle:
             nom for nom, s in self._sessions.items() if maintenant - s.derniere_activite > ttl
         ]
         for nom in expirees:
-            session = self._sessions.pop(nom, None)
-            if session is not None and session.verrou.acquire(blocking=False):
+            session = self._sessions[nom]
+            # Une session occupée sera fermée au passage suivant.
+            if session.verrou.acquire(blocking=False):
                 try:
+                    del self._sessions[nom]
                     session.table.fermer()
                 finally:
                     session.verrou.release()
@@ -224,7 +239,7 @@ class Passerelle:
     # ---------- adresses ----------
 
     async def sante(self, request: Request) -> JSONResponse:
-        return JSONResponse({"etat": "ok", "version": __version__})
+        return JSONResponse({"etat": "ok", "version": __version__, "modele": self.avec_modele})
 
     async def modeles(self, request: Request) -> Response:
         if not self._identifier(request):
@@ -239,8 +254,13 @@ class Passerelle:
         identite = self._identifier(request)
         if not identite:
             return _erreur(401, "Clé d'accès Celodata absente ou inconnue.")
+        brut = bytearray()
+        async for morceau in request.stream():
+            brut += morceau
+            if len(brut) > self.reglages.taille_max_mo * 1_000_000:
+                return _erreur(413, f"Demande trop longue (plus de {self.reglages.taille_max_mo:g} Mo).")
         try:
-            corps = await request.json()
+            corps = json.loads(bytes(brut))
         except ValueError:
             return _erreur(400, "La demande n'est pas un JSON valide.")
         try:
@@ -266,14 +286,19 @@ class Passerelle:
             contenu = await reponse.aread()
             await reponse.aclose()
             return Response(contenu, reponse.status_code, media_type=type_contenu or None)
-        if flux is None:
+        # Certaines IA ignorent la demande de flux et répondent d'un bloc.
+        if flux is None or "application/json" in type_contenu:
+            contenu = await reponse.aread()
+            await reponse.aclose()
             try:
-                donnees = reponse.json()
+                donnees = json.loads(contenu)
             except ValueError:
                 return _erreur(502, "La réponse de l'IA n'est pas un JSON valide.")
-            return JSONResponse(
-                await run_in_threadpool(self._sous_verrou_session, session, restaurer_reponse, donnees, session)
-            )
+            donnees = await run_in_threadpool(self._sous_verrou_session, session, restaurer_reponse, donnees, session)
+            if flux is None:
+                return JSONResponse(donnees)
+            morceau = json.dumps(reponse_en_morceau(donnees), ensure_ascii=False)
+            return Response(f"data: {morceau}\n\ndata: [DONE]\n\n", media_type="text/event-stream")
         return StreamingResponse(self._diffuser(reponse, flux, session), media_type="text/event-stream")
 
     async def _diffuser(self, reponse: httpx.Response, flux: FluxRestaure, session: Session):
@@ -298,10 +323,12 @@ class Passerelle:
                 yield ligne(reste)
             yield "data: [DONE]\n\n"
         finally:
-            await reponse.aclose()
-            await run_in_threadpool(
-                self._sous_verrou_session, session, journal.restauration, session.table, flux.bilan
-            )
+            # À l'abri de l'annulation : le journal est écrit même si l'utilisateur coupe la réponse.
+            with anyio.CancelScope(shield=True):
+                await reponse.aclose()
+                await run_in_threadpool(
+                    self._sous_verrou_session, session, journal.restauration, session.table, flux.bilan
+                )
 
 
 # ---------- ligne de commande ----------
@@ -311,7 +338,10 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Passerelle Celodata : filtre les demandes envoyées à une IA.")
     parser.add_argument("--reglages", type=Path, default=Path("passerelle.toml"), help="fichier de réglages")
     commandes = parser.add_subparsers(dest="commande", required=True)
-    commandes.add_parser("servir", help="lance le serveur")
+    servir = commandes.add_parser("servir", help="lance le serveur")
+    servir.add_argument(
+        "--regles-seules", action="store_true", help="accepte de tourner sans modèle d'entités : les noms partent en clair"
+    )
     utilisateur = commandes.add_parser("utilisateur", help="crée un utilisateur et affiche sa clé d'accès")
     utilisateur.add_argument("nom")
     args = parser.parse_args(argv)
@@ -343,7 +373,10 @@ def main(argv: list[str] | None = None) -> int:
     passerelle = Passerelle(reglages)
     passerelle.charger()
     if not passerelle.avec_modele:
-        print("Attention : modèle d'entités absent, seules les règles tournent (les noms ne sont pas détectés).", file=sys.stderr)
+        print("Modèle d'entités absent : les noms de personnes ne sont pas détectés.", file=sys.stderr)
+        if not args.regles_seules:
+            print("La passerelle ne démarre pas. Pour l'accepter quand même : servir --regles-seules", file=sys.stderr)
+            return 2
     # Pas de journal des accès : il n'apporterait rien et n'a pas à garder trace des échanges.
     uvicorn.run(passerelle.appli, host=reglages.hote, port=reglages.port, access_log=False)
     return 0

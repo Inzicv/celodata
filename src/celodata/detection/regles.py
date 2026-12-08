@@ -14,6 +14,8 @@ MOIS = (
     r"novembre|décembre|decembre|janv\.?|févr\.?|avr\.?|juil\.?|sept\.?|oct\.?|nov\.?|déc\.?)"
 )
 DATE = rf"(?:\d{{1,2}}[/.-]\d{{1,2}}[/.-](?:\d{{4}}|\d{{2}})|(?:1er|\d{{1,2}}){E}{MOIS}{E}\d{{4}})"
+DATE_ISO = r"\d{4}-\d{2}-\d{2}"
+NAISSANCE = rf"(?:née?s?{E}le|né\(e\){E}le|naissance|naiss\.|DDN)"
 DOMAINE = r"(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)"
 NOM_PROPRE = r"[A-ZÀ-Ý][\w'’]+(?:[- ][A-ZÀ-Ý][\w'’]+)*"
 CODE_VILLE = rf"\d{{5}} {NOM_PROPRE}"
@@ -42,6 +44,17 @@ CLE_SECRET = (
     r"access[_-]?key|clé d'api|cle d'api)"
 )
 
+# Carte bancaire : le préfixe du réseau et la longueur, groupée ou non. La clé de Luhn tranche.
+# Diners (14 chiffres) n'est cherché que groupé : collé, il se confond avec un SIRET, déjà masqué.
+SEP_CARTE = r"[ \u00a0\u202f.-]"
+CARTE_16 = rf"(?:4\d{{3}}|5[0-8]\d{{2}}|2[2-7]\d{{2}}|35\d{{2}}|6\d{{3}})(?:{SEP_CARTE}{{0,3}}\d{{4}}){{3}}"
+CARTE = (
+    rf"(?<!\d)(?:{CARTE_16}"
+    rf"|3[47]\d{{2}}{SEP_CARTE}{{0,3}}\d{{6}}{SEP_CARTE}{{0,3}}\d{{5}}"
+    rf"|3[0689]\d{{2}}{SEP_CARTE}{{1,3}}\d{{6}}{SEP_CARTE}{{1,3}}\d{{4}}"
+    r"|4\d{12})(?!\d)"
+)
+
 REGLES = [
     Regle("mail", "MAIL", r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+", 0.95, ignorer_casse=True),
     Regle(
@@ -56,6 +69,27 @@ REGLES = [
         rf"(?<!\d)[12]{E}?\d{{2}}{E}?(?:0[1-9]|1[0-2]|[2-4]\d){E}?(?:\d{{2}}|2[AB]){E}?\d{{3}}{E}?\d{{3}}(?:{E}?\d{{2}})?(?!\d)",
         0.6,
         controles.nir,
+    ),
+    # Pas de clé de contrôle : le numéro doit être annoncé, sauf le passeport dont la forme suffit.
+    Regle(
+        "piece_identite",
+        "PIECE_IDENTITE",
+        rf"(?<=\b(?:CNI|carte{E}(?:nationale{E})?d['’]identité|passeport|titre{E}de{E}séjour|permis{E}de{E}conduire)"
+        rf"\b[^\n\d]{{0,40}}?)(?<!\w)(?=[A-Z]*\d)"
+        rf"(?:\d{{4}}{E}?\d{{4}}{E}?\d{{4}}|\d{{2}}{E}?[A-Z]{{2}}{E}?\d{{5}}|[A-Z0-9]{{9,10}})(?!\w)",
+        0.8,
+        ignorer_casse=True,
+    ),
+    Regle("passeport", "PIECE_IDENTITE", r"(?<![\w-])\d{2}[A-Z]{2}\d{5}(?![\w-])", 0.6),
+    Regle("carte_bancaire", "CARTE_BANCAIRE", CARTE, 0.5, controles.luhn, chevauchant=True),
+    # À part : sinon le cryptogramme qui suit une carte à 16 chiffres serait pris pour sa fin.
+    Regle(
+        "carte_bancaire_19",
+        "CARTE_BANCAIRE",
+        rf"(?<!\d){CARTE_16}{SEP_CARTE}{{0,3}}\d{{3}}(?!\d)",
+        0.5,
+        controles.luhn,
+        chevauchant=True,
     ),
     Regle("siret", "SIRET", rf"(?<!\d)\d{{3}}{E}?\d{{3}}{E}?\d{{3}}{E}?\d{{5}}(?!\d)", 0.3, controles.luhn),
     Regle("siren", "SIRET", rf"(?<![\d ])\d{{3}}{E}?\d{{3}}{E}?\d{{3}}(?![ ]?\d)", 0.3, controles.luhn),
@@ -135,7 +169,7 @@ REGLES = [
     Regle(
         "date_naissance",
         "DATE_NAISSANCE",
-        rf"(?<=\b(?:née?s?{E}le|naissance)[  ]?:?[  ]?){DATE}",
+        rf"(?<=\b{NAISSANCE}[  ]?:?[  ]?)(?:{DATE_ISO}|{DATE})",
         0.9,
         ignorer_casse=True,
     ),
@@ -165,6 +199,31 @@ REGLES = [
 ]
 
 
+def _colonnes_naissance(texte: str) -> list[Detection]:
+    """Les dates d'une colonne « Date de naissance » ou « DDN », dans un tableau à tabulations ou points-virgules."""
+    import regex
+
+    entete = regex.compile(rf"\W*(?:date{E}(?:de{E})?)?{NAISSANCE}\W*", regex.IGNORECASE)
+    date = regex.compile(rf"{DATE_ISO}|{DATE}", regex.IGNORECASE)
+    trouvees, position, colonne = [], 0, None
+    for ligne in texte.split("\n"):
+        if not ligne.strip():
+            colonne = None
+        for sep in "\t;":
+            cellules = ligne.split(sep)
+            titres = [i for i, c in enumerate(cellules) if entete.fullmatch(c)] if len(cellules) > 1 else []
+            if titres:
+                colonne = (sep, titres[0])
+                break
+        if colonne and len(cellules := ligne.split(colonne[0])) > colonne[1]:
+            m = date.search(cellules[colonne[1]])
+            if m:
+                debut = position + sum(len(c) + 1 for c in cellules[: colonne[1]])
+                trouvees.append(Detection(debut + m.start(), debut + m.end(), "DATE_NAISSANCE", 0.9, "regles"))
+        position += len(ligne) + 1
+    return trouvees
+
+
 class DetecteurRegles:
     nom = "regles"
 
@@ -180,9 +239,9 @@ class DetecteurRegles:
         ]
 
     def detecter(self, texte: str) -> list[Detection]:
-        detections = []
+        detections = _colonnes_naissance(texte)
         for regle, motif in self._regles:
-            for m in motif.finditer(texte):
+            for m in motif.finditer(texte, overlapped=regle.chevauchant):
                 if m.end() <= m.start():
                     continue
                 score = regle.score

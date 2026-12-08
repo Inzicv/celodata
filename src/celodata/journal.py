@@ -45,6 +45,7 @@ def restauration(table: Table, resultat: Restauration) -> None:
             "action": "restauration",
             "inconnus": len(resultat.inconnus),
             "approximatifs": len(resultat.approximatifs),
+            "liens": len(resultat.liens),
             "version": __version__,
         }
     )

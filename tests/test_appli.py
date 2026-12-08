@@ -206,3 +206,12 @@ def test_ecran_assemble_et_syntaxe_js():
     if shutil.which("node"):
         res = subprocess.run(["node", "--check", str(DOSSIER_ECRAN / "ecran.js")], capture_output=True, text=True)
         assert res.returncode == 0, res.stderr
+
+
+def test_purger_demande_windows_hello():
+    reponses = [True, False, True]
+    a = Api(":memory:", regles_seules, {"memoire_kio": 64, "iterations": 1}, hello=lambda _: reponses.pop(0))
+    assert a.ouvrir("mot de passe de test")["ok"]
+    a._table.jeton("PERSONNE", "Rose Petit")
+    assert a.purger_table(0)["ok"] is False and len(a._table) == 1
+    assert a.purger_table(0)["supprimees"] == 1

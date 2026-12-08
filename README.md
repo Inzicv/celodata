@@ -92,7 +92,7 @@ Pour un premier essai guidé avec de faux documents fournis, suivre [docs/tutori
 Un texte suit cinq étapes :
 
 1. **Détection.** Deux détecteurs lisent le texte :
-   - Les **règles françaises** (`regex`) reconnaissent les formats fixes (mail, téléphone, NIR, SIRET/SIREN, TVA, IBAN, BIC, plaque, IP, MAC, dates, termes de santé et syndicats) et vérifient les clés de contrôle.
+   - Les **règles françaises** (`regex`) reconnaissent les formats fixes (mail, téléphone, NIR, SIRET/SIREN, TVA, carte bancaire, pièce d'identité, IBAN, BIC, plaque, IP, MAC, dates, termes de santé et syndicats) et vérifient les clés de contrôle.
    - Le **modèle d'entités local** — par défaut `fastino/gliner2-privacy-filter-PII-multi` (GLiNER2-PII, Apache 2.0, interchangeable avec `urchade/gliner_multi_pii-v1` ou `Jean-Baptiste/camembert-ner` dans `src/celodata/detection/modeles.py`) — reconnaît ce qui n'a pas de format : noms, organisations, adresses, matricules, montants, noms de projets.
 2. **Fusion.** En cas de chevauchement, les règles passent avant le modèle, puis la détection la plus longue et au score le plus élevé. Chaque valeur trouvée est propagée dans tout le texte. Les règles du projet passent avant le reste.
 3. **Aperçu.** L'utilisateur voit les passages surlignés et peut en retirer ou en ajouter. Chaque correction est retenue pour les documents suivants.
@@ -168,7 +168,11 @@ uv run --extra modeles --extra passerelle celodata-passerelle servir
 
 - La clé de l'utilisateur n'est jamais transmise à l'IA : la passerelle la remplace par celle de l'entreprise.
 - Les réponses en flux (SSE) sont restaurées au fil de l'eau, sans laisser passer de morceau de jeton.
-- Les images et fichiers joints à une demande sont refusés, car ils ne peuvent pas être filtrés.
+- Les images et fichiers joints à une demande sont refusés, car ils ne peuvent pas être filtrés. Un champ de texte que la passerelle ne connaît pas est refusé aussi.
+- Les définitions d'outils sont filtrées par les règles et les valeurs déjà connues, sans le modèle d'entités, qui les abîmerait.
+- Dans une réponse, un jeton placé dans l'adresse d'un lien ou d'une image n'est pas restauré : sinon, un document piégé pourrait faire partir la vraie valeur vers un site.
+- Sans le modèle d'entités, la passerelle ne démarre pas, sauf avec `servir --regles-seules`. `/sante` indique `modele`.
+- Une demande de plus de 10 Mo est refusée (`taille_max_mo` dans les réglages).
 - Les tables ouvertes en mémoire expirent automatiquement après inactivité (`ttl_session`, 30 min par défaut).
 - La passerelle ne gère pas le HTTPS elle-même : la placer derrière un reverse proxy (Caddy, Nginx…).
 
@@ -250,7 +254,8 @@ uv run pytest
 - Une personne peut rester reconnaissable par recoupement (fonction unique, lieu, date) même sans son nom. L'appli signale les fonctions uniques sans les masquer d'office.
 - Une même personne écrite de deux façons (« Stéphane Girard » puis « Girard ») reçoit deux jetons distincts.
 - Le jeu de test est petit (11 documents) : les chiffres mesurés ne valent que pour lui.
-- Les images d'un Word ou d'un Excel ne sont pas filtrées (l'appli le signale).
+- Les images d'un Word ou d'un Excel ne sont pas filtrées, ni les chiffres des graphiques d'un Word (l'appli le signale).
+- Les en-têtes, pieds de page et noms définis d'un Excel ne sont pas filtrés.
 - Le repérage des tampons et signatures sur PDF est approché : il peut prendre un logo ou manquer un tampon très pâle. La vue « Pages » sert à corriger.
 - Le dossier surveillé n'est suivi que lorsque l'appli est ouverte, sans ses sous-dossiers.
 - L'appli de bureau ne fonctionne que sous Windows (la passerelle et le moteur fonctionnent aussi sous Linux et macOS).

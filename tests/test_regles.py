@@ -38,6 +38,27 @@ def trouve(regles: DetecteurRegles, texte: str) -> set[tuple[str, str]]:
         ("sur sql-prod-03.intra.exemple.fr hier", ("MACHINE", "sql-prod-03.intra.exemple.fr")),
         ("matricule 20418", ("IDENTIFIANT", "20418")),
         ("dossier CLI-2024-00871", ("IDENTIFIANT", "CLI-2024-00871")),
+        ("CB 4111 1111 1111 1111 expire 12/28", ("CARTE_BANCAIRE", "4111 1111 1111 1111")),
+        ("CB 4111 1111 1111 1111", ("CARTE_BANCAIRE", "4111 1111 1111 1111")),
+        ("carte 5555-5555-5555-4444.", ("CARTE_BANCAIRE", "5555-5555-5555-4444")),
+        ("carte 2223003122003222", ("CARTE_BANCAIRE", "2223003122003222")),
+        ("Amex 378282246310005", ("CARTE_BANCAIRE", "378282246310005")),
+        ("Amex 3782 822463 10005", ("CARTE_BANCAIRE", "3782 822463 10005")),
+        ("Diners 3056 930902 5904", ("CARTE_BANCAIRE", "3056 930902 5904")),
+        ("Maestro 6304 0000 0000 0000 000", ("CARTE_BANCAIRE", "6304 0000 0000 0000 000")),
+        # Cryptogramme collé derrière, date ou numéro collé devant.
+        ("4111 1111 1111 1111 123", ("CARTE_BANCAIRE", "4111 1111 1111 1111")),
+        ("12/28 4111 1111 1111 1111", ("CARTE_BANCAIRE", "4111 1111 1111 1111")),
+        ("4521 4111 1111 1111 1111", ("CARTE_BANCAIRE", "4111 1111 1111 1111")),
+        ("CNI n° 880692310285", ("PIECE_IDENTITE", "880692310285")),
+        ("Carte d'identité : D2H6862M2", ("PIECE_IDENTITE", "D2H6862M2")),
+        ("passeport de Mme Durand n° 12 AB 34567", ("PIECE_IDENTITE", "12 AB 34567")),
+        ("pièce fournie : 12AB34567", ("PIECE_IDENTITE", "12AB34567")),
+        ("permis de conduire 911091204590", ("PIECE_IDENTITE", "911091204590")),
+        ("DDN : 12/03/1985", ("DATE_NAISSANCE", "12/03/1985")),
+        ("né(e) le 1985-03-12", ("DATE_NAISSANCE", "1985-03-12")),
+        ("Nom\tDDN\tEntrée\nDURAND\t12/03/1985\t01/09/2020", ("DATE_NAISSANCE", "12/03/1985")),
+        ("Nom;Date de naissance\nDURAND;1985-03-12", ("DATE_NAISSANCE", "1985-03-12")),
         ("password=Tulipe2024! ok", ("SECRET", "Tulipe2024!")),
         ("née le 14 juillet 1985", ("DATE_NAISSANCE", "14 juillet 1985")),
         ("la directrice du site de Lyon refuse", ("LIEU", "site de Lyon")),
@@ -56,6 +77,11 @@ def test_regle_detecte(regles, texte, attendu):
         ("NIR 2 85 07 69 123 456 24", "NIR"),  # clé fausse
         ("IBAN FR76 3000 6000 0112 3456 7890 188", "IBAN"),  # clé fausse
         ("numéro 443 061 841 00014", "SIRET"),  # clé fausse
+        ("suivi 4111 1111 1111 1112", "CARTE_BANCAIRE"),  # clé fausse
+        ("suivi 1111 1111 1111 1117", "CARTE_BANCAIRE"),  # aucun réseau
+        ("SIRET 44306184100013", "CARTE_BANCAIRE"),
+        ("passeport demandeur 12 rue", "PIECE_IDENTITE"),
+        ("Nom\tEntrée\nDURAND\t01/09/2020", "DATE_NAISSANCE"),
         ("le vaccin COVID-19", "MACHINE"),
         ("client chez vous depuis 2015", "IDENTIFIANT"),
         ("réunion à 08:41:17", "IP"),
